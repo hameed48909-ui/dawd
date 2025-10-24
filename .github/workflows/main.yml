@@ -1,0 +1,54 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  create-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Enable RDP and Firewall
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: Create Random User and Password
+        run: |
+          $Username = "user" + (Get-Random -Minimum 1000 -Maximum 9999)
+          $Password = -join ((33..126) | Get-Random -Count 14 | ForEach-Object {[char]$_})
+          $SecurePass = ConvertTo-SecureString $Password -AsPlainText -Force
+          New-LocalUser -Name $Username -Password $SecurePass -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member $Username
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $Username
+          echo "USERNAME=$Username" >> $env:GITHUB_ENV
+          echo "PASSWORD=$Password" >> $env:GITHUB_ENV
+
+      - name: Install Tailscale
+        run: |
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+          $file = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $url -OutFile $file
+          Start-Process msiexec.exe -ArgumentList "/i `"$file`" /quiet /norestart" -Wait
+
+      - name: Connect to Tailscale
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-rdp-${{ github.run_number }}
+          Start-Sleep -Seconds 10
+          $IP = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4)[0]
+          echo "TS_IP=$IP" >> $env:GITHUB_ENV
+
+      - name: Show Connection Info
+        run: |
+          Write-Host "Tailscale IP: $env:TS_IP"
+          Write-Host "Username: $env:USERNAME"
+          Write-Host "Password: $env:PASSWORD"
+          Write-Host "`nConnect using RDP → IP above"
+
+      - name: Keep Alive
+        run: |
+          while ($true) {
+            Write-Host "RDP Active at $(Get-Date)"
+            Start-Sleep -Seconds 300
+          }
